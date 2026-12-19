@@ -1,6 +1,7 @@
 
 import streamlit as st
-import sqlite3
+
+from database import get_connection
 from ui import apply_theme
 
 from competency import (
@@ -11,47 +12,35 @@ from competency import (
 
 
 # ============================================================
-# DATABASE
-# ============================================================
-
-DATABASE_NAME = "capacity_connect.db"
-
-
-def get_connection():
-    return sqlite3.connect(DATABASE_NAME)
-
-
-# ============================================================
 # GET ENROLLED COURSES
 # ============================================================
 
 def get_enrolled_courses(user_id):
 
     connection = get_connection()
-    cursor = connection.cursor()
 
-    cursor.execute(
-        """
-        SELECT
-            courses.id,
-            courses.title,
-            courses.description,
-            courses.trainer,
-            courses.duration,
-            courses.skills
-        FROM courses
-        INNER JOIN enrollments
-        ON courses.id = enrollments.course_id
-        WHERE enrollments.user_id = ?
-        ORDER BY courses.id
-        """,
-        (user_id,)
-    )
+    try:
+        cursor = connection.cursor()
 
-    courses = cursor.fetchall()
-    connection.close()
+        cursor.execute("""
+            SELECT
+                courses.id,
+                courses.title,
+                courses.description,
+                courses.trainer,
+                courses.duration,
+                courses.skills
+            FROM courses
+            INNER JOIN enrollments
+                ON courses.id = enrollments.course_id
+            WHERE enrollments.user_id = ?
+            ORDER BY courses.id
+        """, (user_id,))
 
-    return courses
+        return cursor.fetchall()
+
+    finally:
+        connection.close()
 
 
 # ============================================================
@@ -61,29 +50,28 @@ def get_enrolled_courses(user_id):
 def get_assessment_result(user_id, course_id):
 
     connection = get_connection()
-    cursor = connection.cursor()
 
-    cursor.execute(
-        """
-        SELECT
-            assessment_results.score,
-            assessment_results.total_questions,
-            assessment_results.submitted_at
-        FROM assessment_results
-        INNER JOIN assessments
-        ON assessment_results.assessment_id = assessments.id
-        WHERE assessment_results.user_id = ?
-        AND assessments.course_id = ?
-        ORDER BY assessment_results.id DESC
-        LIMIT 1
-        """,
-        (user_id, course_id)
-    )
+    try:
+        cursor = connection.cursor()
 
-    result = cursor.fetchone()
-    connection.close()
+        cursor.execute("""
+            SELECT
+                assessment_results.score,
+                assessment_results.total_questions,
+                assessment_results.submitted_at
+            FROM assessment_results
+            INNER JOIN assessments
+                ON assessment_results.assessment_id = assessments.id
+            WHERE assessment_results.user_id = ?
+            AND assessments.course_id = ?
+            ORDER BY assessment_results.id DESC
+            LIMIT 1
+        """, (user_id, course_id))
 
-    return result
+        return cursor.fetchone()
+
+    finally:
+        connection.close()
 
 
 # ============================================================
@@ -93,26 +81,25 @@ def get_assessment_result(user_id, course_id):
 def get_learning_materials(course_id):
 
     connection = get_connection()
-    cursor = connection.cursor()
 
-    cursor.execute(
-        """
-        SELECT
-            title,
-            material_type,
-            description,
-            file_path
-        FROM study_materials
-        WHERE course_id = ?
-        ORDER BY id
-        """,
-        (course_id,)
-    )
+    try:
+        cursor = connection.cursor()
 
-    materials = cursor.fetchall()
-    connection.close()
+        cursor.execute("""
+            SELECT
+                title,
+                material_type,
+                description,
+                file_path
+            FROM study_materials
+            WHERE course_id = ?
+            ORDER BY id
+        """, (course_id,))
 
-    return materials
+        return cursor.fetchall()
+
+    finally:
+        connection.close()
 
 
 # ============================================================
@@ -142,7 +129,6 @@ if "user" not in st.session_state or st.session_state.user is None:
 # ============================================================
 
 user_id, name, email, role = st.session_state.user[:4]
-
 
 if role != "Trainee":
 
@@ -185,7 +171,6 @@ else:
         "Please update your profile with your skills."
     )
 
-
 st.divider()
 
 
@@ -209,7 +194,7 @@ st.caption(
 
 
 # ============================================================
-# ANALYZE EACH COURSE AUTOMATICALLY
+# ANALYZE EACH COURSE
 # ============================================================
 
 for course in courses:
@@ -223,6 +208,7 @@ for course in courses:
     st.divider()
 
     st.header(course_title)
+
 
     # --------------------------------------------------------
     # COURSE INFORMATION
@@ -247,6 +233,7 @@ for course in courses:
         st.write("**Description:**")
         st.write(course_description)
 
+
     # --------------------------------------------------------
     # REQUIRED SKILLS
     # --------------------------------------------------------
@@ -266,6 +253,7 @@ for course in courses:
         st.warning(
             "No required skills have been added to this course."
         )
+
 
     # --------------------------------------------------------
     # COMPETENCY CALCULATION
@@ -309,6 +297,7 @@ for course in courses:
         max(0.0, min(1.0, competency_percentage / 100))
     )
 
+
     # --------------------------------------------------------
     # MATCHED SKILLS
     # --------------------------------------------------------
@@ -327,6 +316,7 @@ for course in courses:
             "No required skills currently match your profile."
         )
 
+
     # --------------------------------------------------------
     # IDENTIFIED SKILL GAPS
     # --------------------------------------------------------
@@ -344,6 +334,7 @@ for course in courses:
         st.success(
             "No major skill gaps identified for this course!"
         )
+
 
     # --------------------------------------------------------
     # ASSESSMENT PERFORMANCE
@@ -410,6 +401,7 @@ for course in courses:
             "You have not completed an assessment for this course yet."
         )
 
+
     # --------------------------------------------------------
     # PERSONALIZED LEARNING RECOMMENDATIONS
     # --------------------------------------------------------
@@ -425,7 +417,9 @@ for course in courses:
 
         for skill in missing_skills:
 
-            st.info(f"Improve your knowledge of {skill.title()}")
+            st.info(
+                f"Improve your knowledge of {skill.title()}"
+            )
 
         st.write("### Recommended Learning Materials")
 
@@ -463,7 +457,9 @@ for course in courses:
                             st.download_button(
                                 label="Open / Download Material",
                                 data=file_data,
-                                file_name=file_path.replace("\\", "/").split("/")[-1],
+                                file_name=file_path.replace(
+                                    "\\", "/"
+                                ).split("/")[-1],
                                 key=f"gap_material_{course_id}_{index}"
                             )
 
@@ -486,6 +482,7 @@ for course in courses:
             "You have no identified skill gaps for this course."
         )
 
+
     # --------------------------------------------------------
     # TRAINER MATCHING
     # --------------------------------------------------------
@@ -506,6 +503,7 @@ for course in courses:
         st.warning(
             "No trainer has been assigned to this course yet."
         )
+
 
     # --------------------------------------------------------
     # COURSE SUMMARY
