@@ -50,6 +50,72 @@ if "user" not in st.session_state:
 
 def hash_password(password):
     return hashlib.sha256(password.encode()).hexdigest()
+    
+# ============================================================
+# ONLINE ADMIN INITIALIZATION
+# ============================================================
+
+def ensure_online_admin():
+
+    try:
+        admin_email = st.secrets["ADMIN_EMAIL"].strip().lower()
+        admin_password = st.secrets["ADMIN_PASSWORD"]
+
+    except Exception:
+        print("Admin credentials are not configured in Secrets.")
+        return
+
+    connection = get_connection()
+    cursor = connection.cursor()
+
+    try:
+        cursor.execute(
+            """
+            SELECT id FROM users
+            WHERE LOWER(email) = LOWER(?)
+            """,
+            (admin_email,)
+        )
+
+        existing_admin = cursor.fetchone()
+
+        if existing_admin:
+
+            cursor.execute(
+                """
+                UPDATE users
+                SET password = ?, role = 'Admin'
+                WHERE id = ?
+                """,
+                (
+                    hash_password(admin_password),
+                    existing_admin[0]
+                )
+            )
+
+        else:
+
+            cursor.execute(
+                """
+                INSERT INTO users (name, email, password, role)
+                VALUES (?, ?, ?, ?)
+                """,
+                (
+                    "Capacity Connect Admin",
+                    admin_email,
+                    hash_password(admin_password),
+                    "Admin"
+                )
+            )
+
+        connection.commit()
+
+    finally:
+        connection.close()
+
+
+ensure_online_admin()
+
 
 
 # ============================================================
