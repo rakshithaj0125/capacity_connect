@@ -1,0 +1,6 @@
+venv/
+**/__pycache__/
+*.pyc
+*.db
+Capacity_Connect/uploads/
+.streamlit/secrets.toml
