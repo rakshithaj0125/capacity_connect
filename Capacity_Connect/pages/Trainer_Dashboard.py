@@ -20,7 +20,8 @@ st.set_page_config(
 
 apply_theme()
 
-UPLOAD_FOLDER = "uploads"
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+UPLOAD_FOLDER = os.path.join(BASE_DIR, "uploads")
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
 
@@ -89,6 +90,33 @@ def setup_database():
                 WHERE courses.id = study_materials.course_id
             )
             WHERE trainer_id IS NULL
+        """)
+
+        # Create assessment tables if they do not exist.
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS assessments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                course_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT,
+                FOREIGN KEY(course_id) REFERENCES courses(id)
+            )
+        """)
+
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS questions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                assessment_id INTEGER NOT NULL,
+                question TEXT NOT NULL,
+                option_a TEXT NOT NULL,
+                option_b TEXT NOT NULL,
+                option_c TEXT NOT NULL,
+                option_d TEXT NOT NULL,
+                correct_option TEXT NOT NULL,
+                FOREIGN KEY(assessment_id)
+                REFERENCES assessments(id)
+            )
         """)
 
         connection.commit()
@@ -232,6 +260,140 @@ def delete_material(material_id):
 
 
 # =====================================================
+# ASSESSMENT DATABASE FUNCTIONS
+# =====================================================
+
+def get_assessments(course_id):
+
+    connection = get_connection()
+
+    result = connection.execute("""
+        SELECT a.id, a.title, a.description,
+               COUNT(q.id) AS total_questions
+        FROM assessments a
+        LEFT JOIN questions q
+        ON a.id = q.assessment_id
+        JOIN courses c ON a.course_id = c.id
+        WHERE a.course_id = ?
+        AND c.trainer_id = ?
+        GROUP BY a.id
+        ORDER BY a.id DESC
+    """, (course_id, user_id)).fetchall()
+
+    connection.close()
+    return result
+
+
+def create_assessment(course_id, title, description, questions):
+
+    connection = get_connection()
+
+    try:
+
+        # Verify that the selected course belongs to this trainer.
+
+        owned = connection.execute("""
+            SELECT id
+            FROM courses
+            WHERE id = ? AND trainer_id = ?
+        """, (course_id, user_id)).fetchone()
+
+        if not owned:
+            return False, "You cannot create an assessment for this course."
+
+        cursor = connection.cursor()
+
+        cursor.execute("""
+            INSERT INTO assessments
+            (course_id, title, description)
+            VALUES (?, ?, ?)
+        """, (course_id, title, description))
+
+        assessment_id = cursor.lastrowid
+
+        for question in questions:
+
+            cursor.execute("""
+                INSERT INTO questions (
+                    assessment_id,
+                    question,
+                    option_a,
+                    option_b,
+                    option_c,
+                    option_d,
+                    correct_option
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            """, (
+                assessment_id,
+                question["question"],
+                question["A"],
+                question["B"],
+                question["C"],
+                question["D"],
+                question["correct"]
+            ))
+
+        connection.commit()
+
+        return True, "Assessment created successfully!"
+
+    except Exception as error:
+
+        connection.rollback()
+        return False, str(error)
+
+    finally:
+        connection.close()
+
+
+def delete_assessment(assessment_id):
+
+    connection = get_connection()
+
+    try:
+
+        owned = connection.execute("""
+            SELECT a.id
+            FROM assessments a
+            JOIN courses c ON a.course_id = c.id
+            WHERE a.id = ?
+            AND c.trainer_id = ?
+        """, (assessment_id, user_id)).fetchone()
+
+        if not owned:
+            return False
+
+        # Delete associated questions and results.
+
+        connection.execute("""
+            DELETE FROM questions
+            WHERE assessment_id = ?
+        """, (assessment_id,))
+
+        connection.execute("""
+            DELETE FROM assessment_results
+            WHERE assessment_id = ?
+        """, (assessment_id,))
+
+        connection.execute("""
+            DELETE FROM assessments
+            WHERE id = ?
+        """, (assessment_id,))
+
+        connection.commit()
+
+        return True
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        connection.close()
+
+
+# =====================================================
 # HEADER
 # =====================================================
 
@@ -239,7 +401,7 @@ st.title("Trainer Dashboard")
 
 st.write(
     f"Welcome, **{name}**! Manage your courses, "
-    "learning materials and trainee performance."
+    "assessments, learning materials and trainee performance."
 )
 
 st.divider()
@@ -269,8 +431,9 @@ st.divider()
 # DASHBOARD NAVIGATION
 # =====================================================
 
-tab1, tab2, tab3, tab4 = st.tabs([
+tab1, tab2, tab3, tab4, tab5 = st.tabs([
     "Course Management",
+    "Assessment Management",
     "Learning Resources",
     "Trainee Management",
     "Performance Analytics"
@@ -288,7 +451,6 @@ with tab1:
     with st.form("create_course_form"):
 
         title = st.text_input("Course Title")
-
         description = st.text_area("Course Description")
 
         duration = st.text_input(
@@ -315,11 +477,9 @@ with tab1:
                 duration.strip(),
                 skills.strip()
             ]):
-
                 st.error("Please complete all fields.")
 
             elif not confirm:
-
                 st.warning("Please confirm the course details.")
 
             else:
@@ -333,20 +493,15 @@ with tab1:
                 """, (title.strip(), user_id)).fetchone()
 
                 if existing:
-
+                    connection.close()
                     st.error("This course already exists.")
 
                 else:
 
                     connection.execute("""
-                        INSERT INTO courses
-                        (
-                            title,
-                            description,
-                            trainer,
-                            duration,
-                            skills,
-                            trainer_id
+                        INSERT INTO courses (
+                            title, description, trainer,
+                            duration, skills, trainer_id
                         )
                         VALUES (?, ?, ?, ?, ?, ?)
                     """, (
@@ -359,24 +514,15 @@ with tab1:
                     ))
 
                     connection.commit()
+                    connection.close()
 
                     st.success("Course created successfully!")
-                    connection.close()
                     st.rerun()
 
-                connection.close()
-
     st.divider()
-
     st.subheader("My Courses")
 
-    courses = get_courses()
-
-    if not courses:
-
-        st.info("You have not created any courses yet.")
-
-    for course in courses:
+    for course in get_courses():
 
         course_id, title, description, duration, skills = course
 
@@ -384,7 +530,6 @@ with tab1:
 
             st.markdown(f"### {title}")
             st.write(description)
-
             st.write(f"**Duration:** {duration}")
             st.write(f"**Required Skills:** {skills}")
 
@@ -393,23 +538,19 @@ with tab1:
                 with st.form(f"edit_{course_id}"):
 
                     new_title = st.text_input(
-                        "Course Title",
-                        value=title
+                        "Course Title", value=title
                     )
 
                     new_description = st.text_area(
-                        "Description",
-                        value=description or ""
+                        "Description", value=description or ""
                     )
 
                     new_duration = st.text_input(
-                        "Duration",
-                        value=duration or ""
+                        "Duration", value=duration or ""
                     )
 
                     new_skills = st.text_input(
-                        "Required Skills",
-                        value=skills or ""
+                        "Required Skills", value=skills or ""
                     )
 
                     update = st.form_submit_button("Save Changes")
@@ -422,7 +563,6 @@ with tab1:
                             new_duration.strip(),
                             new_skills.strip()
                         ]):
-
                             st.error("Complete all fields.")
 
                         else:
@@ -456,7 +596,7 @@ with tab1:
 
                 st.warning(
                     "This permanently deletes the course and its "
-                    "related enrollments, assessments and records."
+                    "related records."
                 )
 
                 confirm_delete = st.checkbox(
@@ -484,22 +624,222 @@ with tab1:
                         try:
 
                             if delete_course(course_id):
-
-                                st.success(
-                                    "Course deleted successfully!"
-                                )
+                                st.success("Course deleted successfully!")
                                 st.rerun()
 
                         except Exception as error:
-
                             st.error(str(error))
 
 
 # =====================================================
-# TAB 2 - LEARNING RESOURCES
+# TAB 2 - ASSESSMENT MANAGEMENT
 # =====================================================
 
 with tab2:
+
+    st.subheader("Create Assessment")
+
+    courses = get_courses()
+
+    if not courses:
+
+        st.info("Create a course before creating an assessment.")
+
+    else:
+
+        course_options = {
+            f"{course[1]} (ID: {course[0]})": course[0]
+            for course in courses
+        }
+
+        selected_course_label = st.selectbox(
+            "Select Course for Assessment",
+            list(course_options.keys()),
+            key="assessment_course"
+        )
+
+        selected_course_id = course_options[selected_course_label]
+
+        assessment_title = st.text_input(
+            "Assessment Title",
+            key="assessment_title"
+        )
+
+        assessment_description = st.text_area(
+            "Assessment Description",
+            key="assessment_description"
+        )
+
+        number_of_questions = st.selectbox(
+            "Number of Questions",
+            [5, 10, 15, 20],
+            key="assessment_question_count"
+        )
+
+        st.divider()
+
+        st.markdown("### Add Assessment Questions")
+
+        questions_data = []
+
+        with st.form("create_assessment_form"):
+
+            for i in range(number_of_questions):
+
+                st.markdown(f"**Question {i + 1}**")
+
+                question_text = st.text_area(
+                    f"Enter Question {i + 1}",
+                    key=f"new_question_{i}"
+                )
+
+                col_a, col_b = st.columns(2)
+
+                with col_a:
+                    option_a = st.text_input(
+                        "Option A",
+                        key=f"new_a_{i}"
+                    )
+
+                    option_c = st.text_input(
+                        "Option C",
+                        key=f"new_c_{i}"
+                    )
+
+                with col_b:
+                    option_b = st.text_input(
+                        "Option B",
+                        key=f"new_b_{i}"
+                    )
+
+                    option_d = st.text_input(
+                        "Option D",
+                        key=f"new_d_{i}"
+                    )
+
+                correct = st.selectbox(
+                    "Correct Answer",
+                    ["A", "B", "C", "D"],
+                    key=f"correct_{i}"
+                )
+
+                questions_data.append({
+                    "question": question_text,
+                    "A": option_a,
+                    "B": option_b,
+                    "C": option_c,
+                    "D": option_d,
+                    "correct": correct
+                })
+
+                st.divider()
+
+            confirm_assessment = st.checkbox(
+                "I confirm that all assessment questions and answers are correct."
+            )
+
+            create_button = st.form_submit_button(
+                "Create Assessment",
+                type="primary"
+            )
+
+            if create_button:
+
+                if not assessment_title.strip():
+
+                    st.error("Enter an assessment title.")
+
+                elif not assessment_description.strip():
+
+                    st.error("Enter an assessment description.")
+
+                elif not confirm_assessment:
+
+                    st.warning("Please confirm the assessment details.")
+
+                elif any(
+                    not q["question"].strip()
+                    or not q["A"].strip()
+                    or not q["B"].strip()
+                    or not q["C"].strip()
+                    or not q["D"].strip()
+                    for q in questions_data
+                ):
+
+                    st.error("Please complete all question and option fields.")
+
+                else:
+
+                    success, message = create_assessment(
+                        selected_course_id,
+                        assessment_title.strip(),
+                        assessment_description.strip(),
+                        questions_data
+                    )
+
+                    if success:
+                        st.success(message)
+                        st.rerun()
+                    else:
+                        st.error(message)
+
+    st.divider()
+
+    st.subheader("My Assessments")
+
+    for course in get_courses():
+
+        course_id = course[0]
+        course_title = course[1]
+
+        with st.expander(course_title):
+
+            assessments = get_assessments(course_id)
+
+            if not assessments:
+
+                st.info("No assessments created for this course.")
+
+            for assessment in assessments:
+
+                assessment_id, title, description, total_questions = assessment
+
+                st.markdown(f"**{title}**")
+                st.write(description or "")
+                st.caption(f"Total Questions: {total_questions}")
+
+                with st.expander(
+                    f"Delete Assessment: {title}"
+                ):
+
+                    st.warning(
+                        "Deleting this assessment also deletes its "
+                        "questions and associated assessment results."
+                    )
+
+                    confirm = st.checkbox(
+                        "Confirm assessment deletion",
+                        key=f"confirm_assessment_{assessment_id}"
+                    )
+
+                    if st.button(
+                        "Delete Assessment",
+                        key=f"delete_assessment_{assessment_id}",
+                        disabled=not confirm
+                    ):
+
+                        if delete_assessment(assessment_id):
+                            st.success("Assessment deleted successfully!")
+                            st.rerun()
+
+                st.divider()
+
+
+# =====================================================
+# TAB 3 - LEARNING RESOURCES
+# =====================================================
+
+with tab3:
 
     st.subheader("Upload Learning Resources")
 
@@ -518,7 +858,8 @@ with tab2:
 
         selected_label = st.selectbox(
             "Select Course",
-            list(course_options.keys())
+            list(course_options.keys()),
+            key="resource_course"
         )
 
         selected_course_id = course_options[selected_label]
@@ -533,20 +874,22 @@ with tab2:
             key="resource_file"
         )
 
-        material_title = st.text_input("Material Title")
+        material_title = st.text_input(
+            "Material Title",
+            key="material_title"
+        )
 
         material_description = st.text_area(
-            "Material Description"
+            "Material Description",
+            key="material_description"
         )
 
         if st.button("Upload Resource", type="primary"):
 
             if uploaded_file is None:
-
                 st.error("Please select a file.")
 
             elif not material_title.strip():
-
                 st.error("Enter the material title.")
 
             else:
@@ -558,8 +901,7 @@ with tab2:
                 filename = f"{uuid.uuid4().hex}{extension}"
 
                 file_path = os.path.join(
-                    UPLOAD_FOLDER,
-                    filename
+                    UPLOAD_FOLDER, filename
                 )
 
                 try:
@@ -570,8 +912,7 @@ with tab2:
                     connection = get_connection()
 
                     connection.execute("""
-                        INSERT INTO study_materials
-                        (
+                        INSERT INTO study_materials (
                             course_id,
                             title,
                             material_type,
@@ -603,7 +944,6 @@ with tab2:
                     st.error(f"Upload failed: {error}")
 
     st.divider()
-
     st.subheader("Uploaded Resources")
 
     for course in get_courses():
@@ -616,7 +956,6 @@ with tab2:
             materials = get_materials(course_id)
 
             if not materials:
-
                 st.info("No resources uploaded.")
 
             for material in materials:
@@ -631,9 +970,7 @@ with tab2:
 
                 if file_path and os.path.isfile(file_path):
 
-                    extension = os.path.splitext(
-                        file_path
-                    )[1].lower()
+                    extension = os.path.splitext(file_path)[1].lower()
 
                     try:
 
@@ -643,13 +980,11 @@ with tab2:
                         if extension in [
                             ".mp4", ".mov", ".webm", ".m4v"
                         ]:
-
                             st.video(file_data)
 
                         elif extension in [
                             ".png", ".jpg", ".jpeg"
                         ]:
-
                             st.image(file_data)
 
                         st.download_button(
@@ -660,11 +995,9 @@ with tab2:
                         )
 
                     except OSError:
-
                         st.error("Unable to read uploaded file.")
 
                 else:
-
                     st.warning("Uploaded file is missing.")
 
                 confirm_material = st.checkbox(
@@ -678,27 +1011,18 @@ with tab2:
                     disabled=not confirm_material
                 ):
 
-                    try:
-
-                        if delete_material(material_id):
-
-                            st.success(
-                                "Material deleted successfully!"
-                            )
-                            st.rerun()
-
-                    except Exception as error:
-
-                        st.error(str(error))
+                    if delete_material(material_id):
+                        st.success("Material deleted successfully!")
+                        st.rerun()
 
                 st.divider()
 
 
 # =====================================================
-# TAB 3 - TRAINEE MANAGEMENT
+# TAB 4 - TRAINEE MANAGEMENT
 # =====================================================
 
-with tab3:
+with tab4:
 
     st.subheader("Trainee Management")
 
@@ -763,10 +1087,10 @@ with tab3:
 
 
 # =====================================================
-# TAB 4 - PERFORMANCE ANALYTICS
+# TAB 5 - PERFORMANCE ANALYTICS
 # =====================================================
 
-with tab4:
+with tab5:
 
     st.subheader("Performance Analytics")
 
@@ -889,6 +1213,6 @@ st.caption(
 )
 
 st.caption(
-    "Manage courses, upload learning resources and "
-    "monitor trainee performance."
+    "Manage courses, create assessments, upload learning "
+    "resources and monitor trainee performance."
 )
